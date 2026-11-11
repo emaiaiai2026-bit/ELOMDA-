@@ -1,4 +1,4 @@
-var CACHE_NAME = 'installments-ledger-v3';
+var CACHE_NAME = 'installments-ledger-v4';
 var SHELL = ['./index.html', './manifest.json', './icon-192.png', './icon-512.png', './icon-512-maskable.png'];
 
 self.addEventListener('install', function(event){
