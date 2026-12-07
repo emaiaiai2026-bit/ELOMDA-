@@ -569,6 +569,8 @@ var DB_STORE = 'kv';
 var DB_KEY = 'state';
 var LS_KEY = 'daftar_el2sat_state';
 var LEGACY_KEY = 'installment_ledger_customers';
+var SNAP_DAILY_KEY = 'daftar_el2sat_snapshot_daily';
+var SNAP_SAFETY_KEY = 'daftar_el2sat_snapshot_safety';
 
 var state = null;
 var idb = null;
@@ -608,7 +610,7 @@ function idbPut(db, val){
 }
 
 function hydrate(raw){
-  var s = {version: 2, book: 'دفتر الأقساط', customers: [], meta: {}};
+  var s = {version: 2, book: 'دفتر الأقساط', customers: [], expenses: [], meta: {}};
   if(raw && typeof raw === 'object'){
     if(Array.isArray(raw)){
       s.customers = raw.map(normalizeCustomer);
@@ -1514,6 +1516,8 @@ function sendWhatsApp(c, text){
 /* ---------------- backup / export / import ---------------- */
 function backupJSON(){
   var data = snapshot();
+  if(!Array.isArray(data.customers)) data.customers = [];
+  if(!Array.isArray(data.expenses)) data.expenses = [];
   data.app = 'daftar-el2sat';
   data.exportedAt = new Date().toISOString();
   return JSON.stringify(data, null, 1);
@@ -1610,17 +1614,29 @@ function openBackupSheet(){
     '<div class="muted">' + arCount(state.customers.length, 'عميل واحد', 'عميلين', 'عملاء', 'عميل') + ' · ' +
       arCount(totalPayments, 'دفعة واحدة', 'دفعتين', 'دفعات', 'دفعة') + ' · محصل ' + egp(totalCollected) + '</div></div>';
 
-  html += '<button class="btn btn-primary" data-act="downloadBackup">نزّل نسخة احتياطية (ملف)</button>';
+  var dailyInfo = snapshotInfo(readSnapshot(SNAP_DAILY_KEY));
+
+  html += '<button class="btn btn-primary" data-act="shareBackup">ابعت نسخة (واتساب أو أي مكان)</button>';
+  html += '<button class="btn btn-ghost" data-act="downloadBackup">نزّل نسخة احتياطية (ملف)</button>';
   html += '<button class="btn btn-ghost" data-act="copyBackup">انسخ النسخة كنص</button>';
-  html += '<div class="hint" style="text-align:center; margin:-2px 0 14px;">احفظ الملف في جوجل درايف أو ابعته لنفسك على واتساب.</div>';
+  html += '<div class="hint" style="text-align:center; margin:-2px 0 14px;">لو الشير مش متاح، الملف بينزل على الجهاز — احفظه في درايف أو ابعته لنفسك.</div>';
 
   html += '<div class="divider"></div>';
-  html += '<div class="card"><h3>استيراد نسخة</h3>' +
-    '<div class="muted" style="margin-bottom:10px;">بيقرا ملف النسخة القديمة وملف النسخة الجديدة.</div>' +
-    '<input type="file" id="importFile" accept=".json,.txt,application/json,text/plain" style="width:100%; font-size:13px; margin-bottom:10px;">' +
+  html += '<div class="card"><h3>رجّع من نسخة</h3>' +
+    '<div class="muted" style="margin-bottom:10px;">بيقرا ملف النسخة القديمة وملف النسخة الجديدة. بنعمل نسخة أمان من اللي عندك قبل أي استرجاع.</div>' +
+    '<input type="file" id="restoreFile" accept=".json,.txt,application/json,text/plain" style="display:none;">' +
+    '<button class="btn btn-ghost" data-act="pickRestoreFile">اختار ملف النسخة</button>' +
+    (dailyInfo ? '<button class="btn btn-ghost" data-act="restoreDaily">رجّع النسخة التلقائية' +
+      (dailyInfo.at ? ' (' + shortDate(dailyInfo.at) + ')' : '') + '</button>' : '') +
     '<div class="field"><label>أو الصق نص النسخة هنا</label>' +
-    '<textarea id="importText" rows="5" placeholder="الصق محتوى النسخة الاحتياطية"></textarea></div>' +
-    '<button class="btn btn-ghost" data-act="importTextBtn">استيراد النص</button>' +
+    '<textarea id="importText" rows="4" placeholder="الصق محتوى النسخة الاحتياطية"></textarea></div>' +
+    '<button class="btn btn-ghost" data-act="importTextBtn">استرجاع من النص</button>' +
+  '</div>';
+
+  html += '<div class="divider"></div>';
+  html += '<div class="card"><h3>النسخة القديمة</h3>' +
+    '<div class="muted" style="margin-bottom:10px;">لو عندك بيانات من التطبيق القديم على الجهاز ده، بيجيبها ويدمجها من غير تكرار.</div>' +
+    '<button class="btn btn-ghost" data-act="importLegacy">هات بيانات النسخة القديمة</button>' +
   '</div>';
 
   html += '<div class="divider"></div>';
@@ -1645,15 +1661,13 @@ function openBackupSheet(){
 
   openSheet('النسخة الاحتياطية', html);
 
-  var fileInput = $('#importFile');
+  var fileInput = $('#restoreFile');
   if(fileInput){
     fileInput.addEventListener('change', function(){
       var f = fileInput.files && fileInput.files[0];
       if(!f) return;
-      var reader = new FileReader();
-      reader.onload = function(){ handleImportText(String(reader.result || '')); };
-      reader.onerror = function(){ toast('مش قادر أقرا الملف'); };
-      reader.readAsText(f, 'utf-8');
+      handleRestoreFile(f);
+      try{ fileInput.value = ''; }catch(e){}
     });
   }
 }
@@ -1685,7 +1699,11 @@ function parseBackup(text){
   }
   incoming = incoming.filter(function(c){ return c && (c.name || c.price || (c.payments||[]).length); });
   if(!incoming.length) return {error: 'النسخة فاضية'};
-  return {customers: incoming, isOld: isOld, meta: (json && json.meta) || null};
+  var extraExpenses = (json && !Array.isArray(json) && Array.isArray(json.expenses)) ? json.expenses.map(normalizeExpense) : null;
+  var extraBook = (json && !Array.isArray(json) && json.book) ? String(json.book) : null;
+  var exportedAt = (json && !Array.isArray(json) && json.exportedAt) ? json.exportedAt : null;
+  return {customers: incoming, isOld: isOld, meta: (json && json.meta) || null,
+          expenses: extraExpenses, book: extraBook, exportedAt: exportedAt};
 }
 
 function handleImportText(text){
@@ -1723,37 +1741,41 @@ function askImportMode(text){
   });
 }
 
+function mergeCustomers(incoming){
+  var byId = {}, byKey = {};
+  state.customers.forEach(function(c){ byId[c.id] = c; byKey[(c.name||'').trim() + '|' + digitsOnly(c.phone)] = c; });
+  incoming.forEach(function(inc){
+    var key = (inc.name||'').trim() + '|' + digitsOnly(inc.phone);
+    var target = byId[inc.id] || byKey[key];
+    if(target){
+      var pays = (target.payments||[]).slice();
+      (inc.payments||[]).forEach(function(p){
+        var dup = pays.some(function(q){ return q.id === p.id || (q.date === p.date && r2(q.amount) === r2(p.amount)); });
+        if(!dup) pays.push(p);
+      });
+      target.name = inc.name || target.name;
+      target.phone = inc.phone || target.phone;
+      target.model = inc.model || target.model;
+      target.price = inc.price || target.price;
+      target.down = inc.down || target.down;
+      target.count = inc.count || target.count;
+      target.firstDue = inc.firstDue || target.firstDue;
+      target.freq = inc.freq || target.freq;
+      target.payments = pays;
+      target.updatedAt = new Date().toISOString();
+    }else{
+      state.customers.push(inc);
+      byId[inc.id] = inc;
+      byKey[key] = inc;
+    }
+  });
+}
+
 function applyImport(incoming, mode, parsed){
   if(mode === 'replace'){
     state.customers = incoming;
   }else{
-    var byId = {}, byKey = {};
-    state.customers.forEach(function(c){ byId[c.id] = c; byKey[(c.name||'').trim() + '|' + digitsOnly(c.phone)] = c; });
-    incoming.forEach(function(inc){
-      var key = (inc.name||'').trim() + '|' + digitsOnly(inc.phone);
-      var target = byId[inc.id] || byKey[key];
-      if(target){
-        var pays = (target.payments||[]).slice();
-        (inc.payments||[]).forEach(function(p){
-          var dup = pays.some(function(q){ return q.id === p.id || (q.date === p.date && r2(q.amount) === r2(p.amount)); });
-          if(!dup) pays.push(p);
-        });
-        target.name = inc.name || target.name;
-        target.phone = inc.phone || target.phone;
-        target.model = inc.model || target.model;
-        target.price = inc.price || target.price;
-        target.down = inc.down || target.down;
-        target.count = inc.count || target.count;
-        target.firstDue = inc.firstDue || target.firstDue;
-        target.freq = inc.freq || target.freq;
-        target.payments = pays;
-        target.updatedAt = new Date().toISOString();
-      }else{
-        state.customers.push(inc);
-        byId[inc.id] = inc;
-        byKey[key] = inc;
-      }
-    });
+    mergeCustomers(incoming);
   }
   state.meta.lastImportAt = new Date().toISOString();
   persist().then(function(){
@@ -1761,6 +1783,189 @@ function applyImport(incoming, mode, parsed){
     closeSheet();
     toast('تم الاستيراد: ' + arCount(incoming.length, 'عميل واحد', 'عميلين', 'عملاء', 'عميل'));
   });
+}
+
+/* ---------------- نسخ أمان + نسخة يومية تلقائية ---------------- */
+function writeSnapshot(key, label){
+  try{
+    var payload = {at: new Date().toISOString(), label: label || '', state: snapshot()};
+    localStorage.setItem(key, JSON.stringify(payload));
+    return payload;
+  }catch(e){ return null; }
+}
+
+function readSnapshot(key){
+  try{
+    var raw = localStorage.getItem(key);
+    if(!raw) return null;
+    var p = JSON.parse(raw);
+    if(!p || !p.state) return null;
+    return p;
+  }catch(e){ return null; }
+}
+
+function snapshotInfo(p){
+  if(!p || !p.state) return null;
+  var customers = Array.isArray(p.state.customers) ? p.state.customers : [];
+  var pays = customers.reduce(function(s,c){ return s + ((c && c.payments) ? c.payments.length : 0); }, 0);
+  return {customers: customers.length, payments: pays, at: p.at || null, state: p.state};
+}
+
+function autoDailySnapshot(){
+  try{
+    if(!state) return;
+    var hasData = (state.customers && state.customers.length) || (state.expenses && state.expenses.length);
+    if(!hasData) return;
+    var existing = readSnapshot(SNAP_DAILY_KEY);
+    var today = todayISO();
+    if(existing && existing.at && String(existing.at).slice(0, 10) === today) return;
+    writeSnapshot(SNAP_DAILY_KEY, 'تلقائية');
+  }catch(e){}
+}
+
+/* ---------------- النسخة القديمة (installment_ledger_customers) ---------------- */
+function legacyCustomers(){
+  try{
+    var raw = localStorage.getItem(LEGACY_KEY);
+    if(!raw) return null;
+    var arr = JSON.parse(raw);
+    if(!Array.isArray(arr) || !arr.length) return null;
+    var list = arr.map(normalizeCustomer).filter(function(c){ return c && (c.name || c.price || (c.payments||[]).length); });
+    return list.length ? list : null;
+  }catch(e){ return null; }
+}
+
+function importLegacyNow(){
+  var list = legacyCustomers();
+  if(!list){
+    confirmDialog('مفيش بيانات قديمة', 'مفيش بيانات قديمة على الجهاز ده.', 'تمام', false);
+    return;
+  }
+  var pays = list.reduce(function(n,c){ return n + (c.payments||[]).length; }, 0);
+  confirmDialog('لقيت ' + arCount(list.length, 'عميل واحد', 'عميلين', 'عملاء', 'عميل') +
+      ' و' + arCount(pays, 'دفعة واحدة', 'دفعتين', 'دفعات', 'دفعة'),
+    'هضيفهم في دفترك من غير تكرار. بيانات النسخة القديمة هتفضل مكانها ومش هتتمسح.',
+    'ضيفهم', false).then(function(ok){
+      if(!ok) return;
+      mergeCustomers(list);
+      state.meta.lastImportAt = new Date().toISOString();
+      persist().then(function(){
+        renderAll(); closeSheet();
+        toast('تم — ' + arCount(list.length, 'عميل واحد', 'عميلين', 'عملاء', 'عميل'));
+      });
+    });
+}
+
+/* ---------------- استرجاع نسخة ---------------- */
+function handleRestoreFile(file){
+  if(!file) return;
+  var reader = new FileReader();
+  reader.onload = function(){ previewRestore(String(reader.result || '')); };
+  reader.onerror = function(){ toast('مش قادر أقرا الملف'); };
+  reader.readAsText(file, 'utf-8');
+}
+
+function previewRestore(text){
+  var parsed = parseBackup(text);
+  if(parsed.error){ toast('الملف مش مقروء: ' + parsed.error); return; }
+  var pays = parsed.customers.reduce(function(n,c){ return n + (c.payments||[]).length; }, 0);
+  var when = parsed.exportedAt ? fullDate(parsed.exportedAt) : 'تاريخ مش معروف';
+  var msg = 'الملف فيه ' + arCount(parsed.customers.length, 'عميل واحد', 'عميلين', 'عملاء', 'عميل') +
+    ' و' + arCount(pays, 'دفعة واحدة', 'دفعتين', 'دفعات', 'دفعة') + ' من تاريخ ' + when + '.\n' +
+    'هناخد نسخة أمان من اللي عندك دلوقتي قبل أي تغيير.' +
+    (parsed.isOld ? '\nدي نسخة من التطبيق القديم وهتتحول للشكل الجديد تلقائي.' : '');
+  askRestoreMode(msg).then(function(mode){
+    if(!mode) return;
+    applyRestore(parsed, mode);
+  });
+}
+
+function askRestoreMode(text){
+  return new Promise(function(resolve){
+    var ov = document.createElement('div');
+    ov.className = 'overlay show';
+    ov.style.zIndex = '70'; ov.style.alignItems = 'center';
+    ov.innerHTML = '<div class="sheet" style="max-width:440px; border-radius:16px; margin:0 16px; max-height:86vh;">' +
+      '<div class="sheet-head" style="border-radius:16px 16px 0 0;"><h2>أرجّعها إزاي؟</h2></div>' +
+      '<div class="sheet-body"><div class="muted" style="margin-bottom:14px; white-space:pre-line;">' + esc(text) + '</div>' +
+      '<button class="btn btn-primary" data-m="merge">دمج (ضيف الجديد عندي)</button>' +
+      '<button class="btn btn-ghost" data-m="replace">استبدال (امسح اللي عندي)</button>' +
+      '<button class="btn btn-ghost" data-m="">إلغاء</button></div></div>';
+    document.body.appendChild(ov);
+    function done(v){ ov.remove(); resolve(v); }
+    ov.addEventListener('click', function(e){
+      var b = e.target.closest('[data-m]');
+      if(b) return done(b.getAttribute('data-m'));
+      if(e.target === ov) return done('');
+    });
+  });
+}
+
+function applyRestore(parsed, mode){
+  writeSnapshot(SNAP_SAFETY_KEY, 'قبل الاسترجاع');
+  if(!Array.isArray(state.expenses)) state.expenses = [];
+  if(mode === 'replace'){
+    state.customers = (parsed.customers || []).map(normalizeCustomer);
+    if(parsed.expenses) state.expenses = parsed.expenses.map(normalizeExpense);
+    if(parsed.book) state.book = parsed.book;
+  }else{
+    mergeCustomers(parsed.customers || []);
+    if(parsed.expenses && parsed.expenses.length){
+      var have = {};
+      (state.expenses || []).forEach(function(e){ have[e.id] = true; });
+      parsed.expenses.forEach(function(e){ if(!have[e.id]) state.expenses.push(e); });
+    }
+  }
+  state.meta.lastRestoreAt = new Date().toISOString();
+  persist().then(function(){
+    renderAll(); closeSheet();
+    toast(mode === 'replace' ? 'تم استرجاع النسخة' : 'تم دمج النسخة');
+  });
+}
+
+function restoreDailySnapshot(){
+  var info = snapshotInfo(readSnapshot(SNAP_DAILY_KEY));
+  if(!info){
+    confirmDialog('مفيش نسخة تلقائية', 'لسه مفيش نسخة تلقائية على الجهاز ده.', 'تمام', false);
+    return;
+  }
+  confirmDialog('رجّع النسخة التلقائية؟',
+    'النسخة دي من ' + (info.at ? fullDate(info.at) : '—') + ' وفيها ' +
+      arCount(info.customers, 'عميل واحد', 'عميلين', 'عملاء', 'عميل') + ' و' +
+      arCount(info.payments, 'دفعة واحدة', 'دفعتين', 'دفعات', 'دفعة') + '.\n' +
+      'هناخد نسخة أمان من اللي عندك دلوقتي الأول.',
+    'رجّعها', false).then(function(ok){
+      if(!ok) return;
+      applyRestore({
+        customers: (info.state.customers || []),
+        expenses: Array.isArray(info.state.expenses) ? info.state.expenses : null,
+        book: info.state.book || null
+      }, 'replace');
+    });
+}
+
+/* ---------------- إرسال نسخة (شير) ---------------- */
+function shareBackup(){
+  var text = backupJSON();
+  var name = 'daftar-backup-' + todayISO() + '.json';
+  function fallback(){
+    var ok = download(name, text);
+    if(ok){ markBackupDone(); toast('الشير مش متاح — الملف نزل على الجهاز'); }
+    else { toast('مش قادر أعمل الملف — استخدم «انسخ النسخة كنص»'); }
+  }
+  try{
+    if(navigator.share){
+      var file = null;
+      try{ file = new File([text], name, {type: 'application/json'}); }catch(e){ file = null; }
+      if(file && navigator.canShare && navigator.canShare({files: [file]})){
+        navigator.share({files: [file], title: 'نسخة دفتر الأقساط', text: 'نسخة احتياطية من دفتر الأقساط'})
+          .then(function(){ markBackupDone(); toast('تم إرسال النسخة'); })
+          .catch(function(err){ if(err && err.name === 'AbortError') return; fallback(); });
+        return;
+      }
+    }
+  }catch(e){}
+  fallback();
 }
 
 function wipeAll(){
@@ -2189,9 +2394,13 @@ document.addEventListener('click', function(e){
     }
     case 'importTextBtn': {
       var ta = $('#importText');
-      handleImportText(ta ? ta.value : '');
+      previewRestore(ta ? ta.value : '');
       break;
     }
+    case 'shareBackup': shareBackup(); break;
+    case 'pickRestoreFile': { var rf = $('#restoreFile'); if(rf) rf.click(); break; }
+    case 'importLegacy': importLegacyNow(); break;
+    case 'restoreDaily': restoreDailySnapshot(); break;
     case 'exportCustomers': exportCustomersCSV(); break;
     case 'exportPayments': exportPaymentsCSV(); break;
     case 'exportSummary': exportSummaryCSV(); break;
@@ -2244,6 +2453,7 @@ function startApp(){
       showMigrationNotice(state.meta.migration);
     }
     updateAppBadge();
+    autoDailySnapshot();
   }).catch(function(){
     state = hydrate(null);
     initTheme();
@@ -2329,4 +2539,4 @@ window.__daftarTest = {addPeriod: addPeriod, ledger: ledger, cycleLabel: cycleLa
 })();
 </script>
 </body>
-      </html>
+  </html>
