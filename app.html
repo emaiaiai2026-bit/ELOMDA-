@@ -83,7 +83,7 @@
     font-family:var(--font); min-height:100%; overscroll-behavior-y:contain;}
   body{display:flex; justify-content:center; -webkit-font-smoothing:antialiased;}
   #app{width:100%; max-width:520px; min-height:100vh; display:flex; flex-direction:column;
-    position:relative; padding-bottom:172px; background:var(--bg);}
+    position:relative; padding-bottom:calc(150px + env(safe-area-inset-bottom, 0px)); background:var(--bg);}
   button{font-family:var(--font);}
   h1,h2,h3{margin:0;}
   .ico{width:22px; height:22px; stroke:currentColor; fill:none; stroke-width:1.7;
@@ -153,7 +153,7 @@
     color:var(--ink); width:100%; font-weight:500;}
   .search-box input::placeholder{color:var(--ink-3); font-weight:500;}
 
-  .list{padding:12px 16px 8px;}
+  .list{padding:12px 16px 8px; padding-bottom:calc(28px + env(safe-area-inset-bottom, 0px));}
   .row{display:flex; background:var(--surface); border:1px solid var(--line); border-radius:var(--r);
     margin-bottom:10px; overflow:hidden; cursor:pointer; box-shadow:var(--shadow); transition:transform .16s ease;}
   .row:active{transform:scale(.99);}
@@ -916,16 +916,9 @@ function renderHero(){
 }
 
 function renderBackupBanner(){
+  // التنبيه بقى في الشريط اللي فوق بس (backupChip) — مفيش تنبيه تاني جوه المحتوى
   var wrap = $('#backupBanner');
-  if(!state.customers.length){ wrap.innerHTML = ''; return; }
-  var info = backupStatus();
-  var warnDays = Number(state.meta.backupWarnDays) || 7;
-  if(info.days !== null && info.days <= warnDays){ wrap.innerHTML = ''; return; }
-  var txt = info.days === null
-    ? 'مفيش نسخة احتياطية لبياناتك لحد دلوقتي'
-    : 'عدّى ' + info.days + ' ' + daysWord(info.days) + ' من غير نسخة احتياطية';
-  wrap.innerHTML = '<div class="banner"><b>' + esc(txt) + '</b>' +
-    '<button data-act="backup">اعمل نسخة</button></div>';
+  if(wrap) wrap.innerHTML = '';
 }
 
 function customerRow(c){
@@ -2336,4 +2329,4 @@ window.__daftarTest = {addPeriod: addPeriod, ledger: ledger, cycleLabel: cycleLa
 })();
 </script>
 </body>
-  </html>
+      </html>
